@@ -1,0 +1,29 @@
+name = "meruem-coach"
+main = "index.mjs"
+compatibility_date = "2026-12-01"
+
+[ai]
+binding = "AI"
+
+[[durable_objects.bindings]]
+name = "QUOTA"
+class_name = "Quota"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Quota"]   # the SQLite kind is the one on the free plan
+
+[vars]
+# Pages allowed to use the coach. Just the origin, no path. Comma separated.
+ALLOWED_ORIGINS = "https://zvezda4994.github.io,http://localhost:8080"
+
+# The model, and what it costs per million tokens. Change all three together:
+# https://developers.cloudflare.com/workers-ai/platform/pricing/
+MODEL = "@cf/google/gemma-4-26b-a4b-it"
+NEURONS_PER_M_INPUT = "9091"
+NEURONS_PER_M_OUTPUT = "27273"
+
+# Limits. Cloudflare gives every account 10,000 free neurons a day. I stop at 8,000.
+PER_MINUTE = "6"
+PER_DAY = "40"
+DAILY_NEURONS = "8000"

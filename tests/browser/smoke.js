@@ -64,6 +64,20 @@ test("coaching with a key, and a clear message when the key is rejected",async()
   status_=401;await p.fill("#askInput","What now?");await p.press("#askInput","Enter");
   await p.waitForFunction(()=>/rejected the saved key/.test(document.getElementById("keyState").textContent));return p;
 });
+test("the free coach works without a key and explains its limits",async()=>{
+  const p=await open();const sent=[];let reply={status:200,body:'data: {"choices":[{"delta":{"content":"Develop **your** knight."}}]}\n\ndata: [DONE]\n\n'};
+  const cors={"access-control-allow-origin":"*","access-control-allow-headers":"*"};
+  await p.route("**/js/config.js",r=>r.fulfill({contentType:"text/javascript",body:'window.COACH_URL="https://coach.test/";'}));
+  await p.route("https://coach.test/",r=>{if(r.request().method()==="POST")sent.push(r.request().postDataJSON());return r.fulfill({...reply,headers:{...cors,"content-type":"text/event-stream"}});});
+  await p.reload();await status(p,"Your move");
+  assert.match(await text(p,"#keyState"),/Using the free coach/);
+  await p.fill("#askInput","Is Nf3 good?");await p.press("#askInput","Enter");
+  await p.waitForFunction(()=>/Develop your knight/.test(document.getElementById("chat").textContent));
+  const prompt=sent[0].messages[0].content;assert.match(prompt,/Engine check of Nf3/);assert.doesNotMatch(prompt,/check_move/);
+  reply={status:429,body:'{"error":"visitor_day"}'};await p.fill("#askInput","And now?");await p.press("#askInput","Enter");
+  await p.waitForFunction(()=>/all the free coaching for today/.test(document.getElementById("chat").textContent));
+  await p.click("#tabExplore");assert.equal(await p.inputValue("#exAuto"),"click");return p;
+});
 for(const width of [320,375])test(`every tab fits a ${width}px phone`,async()=>{
   const p=await open({viewport:{width,height:700},isMobile:true,hasTouch:true});await status(p,"Your move");
   for(const t of ["Learn","Explore","Play","Free","Setup"]){

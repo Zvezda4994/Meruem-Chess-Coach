@@ -392,7 +392,15 @@ function endGame(){
   if(mode==="play")finishReview(msg,loser);
 }
 
-/* ---------- Claude ---------- */
+/* ---------- AI coach (Claude, or the free one) ---------- */
+const freeCoach=()=>!!(window.MBMKey&&window.MBMKey.free&&window.MBMKey.free());
+function coachError(err){
+  const r=err&&err.reason;
+  if(r==="visitor_day")return "That's all the free coaching for today. It resets at midnight UTC, or you can add your own API key below.";
+  if(r==="site_day")return "The free coach is used up for today. It resets at midnight UTC, or you can add your own API key below.";
+  if(err&&err.code==="rate_limited")return "Too many requests right now. Try again in a minute.";
+  return freeCoach()?"Couldn't reach the free coach for this one.":"Couldn't reach Claude for this one.";
+}
 const RULES=`Write for a beginner who cannot read chess notation.
 - 2 or 3 short sentences, under 60 words total, plain text, no markdown, no lists.
 - Never write algebraic notation like Nf5, gxh6 or O-O. Say "your knight to f5" or "their pawn on h6". Square names like f5 are fine.
@@ -447,7 +455,7 @@ async function askClaude(obj,promptText,key,rerender,tier="quick"){
   }catch(err){
     if(err&&err.code==="not_granted"){coachOff();obj.claudeState="na";}
     else if(ac.signal.aborted)obj.claudeState="idle";
-    else{obj.claudeState="error";obj.claudeErr=err&&err.code==="rate_limited"?"Too many requests right now. Try again in a minute.":"Couldn't reach Claude for this one.";}
+    else{obj.claudeState="error";obj.claudeErr=coachError(err);}
   }
   rerender();
 }
@@ -723,7 +731,7 @@ function coachSpeak(){
 const ASK_RULES=`You are a strong, friendly chess coach helping a beginner who learns fast, during their game against a bot. Answer their question about the current position.
 - Under 130 words. Plain text, short paragraphs, no headings.
 - Prefer words over notation. If you name a move, say it in words first, e.g. "knight to f3 (Nf3)".
-- For any concrete claim about tactics or which move is better, rely on the engine data below or the check_move tool. If neither covers it, say what you would look for instead of inventing lines.
+- For any concrete claim about tactics or which move is better, rely on the engine data below or the check_move tool. If they don't cover it, say what you would look for instead of inventing lines.
 - If they ask for the best move, give it and say why.
 - Refer to the player's pieces as "your" and the bot's as "their".`;
 async function positionContext(fen,a){
@@ -765,6 +773,15 @@ function checkMoveTool(fen,a){
         engine_best:bm?`${describe(bm)} (${bm.san})`:"unknown",standing_after_best:bestLine?evalWords(bestLine.score,fen.split(" ")[1]):"unknown",verdict};
     }};
 }
+/* The free coach has no tools, so I run the engine on moves named in the question and send the results along. */
+async function checkNamedMoves(q,fen,a){
+  const found=q.match(/\bO-O(?:-O)?\b|\b[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?/g)||[];
+  const tool=checkMoveTool(fen,a);let out="";
+  for(const s of [...new Set(found)].filter(s=>new Chess(fen).move(s,{sloppy:true})).slice(0,2))
+    try{out+=`\nEngine check of ${s}: ${JSON.stringify(await tool.execute({move:s}))}`;}catch(e){}
+  return out;
+}
+const noTool=s=>s.replace(" or the check_move tool","").replace("; use check_move for any concrete move you discuss","");
 let askSeq=0;
 async function askCoach(q){
   if(!sampleFn||sampleOff)return;
@@ -777,7 +794,8 @@ async function askCoach(q){
   if(a&&a.fen!==fen)a=null;
   const prior=coach.chat.slice(0,-1).filter(c=>c.state==="done").slice(-3);
   const msgs=[];prior.forEach(c=>{msgs.push({role:"user",content:c.q});msgs.push({role:"assistant",content:c.a});});
-  msgs.push({role:"user",content:`${ASK_RULES}\n\n${ctx}\n\nQuestion: ${q}`});
+  const free=freeCoach();
+  msgs.push({role:"user",content:`${free?noTool(ASK_RULES):ASK_RULES}\n\n${ctx}${free?await checkNamedMoves(q,fen,a):""}\n\nQuestion: ${q}`});
   const ac=new AbortController();aborts[item.id]=ac;
   const onText=({text})=>{item.a=text;item.state="streaming";const p=document.querySelector(`[data-chat="${item.id}"]`);if(p)p.textContent=text;};
   let tools=null;try{const L=await sampleFn.limits();if(L&&L.tools)tools=[checkMoveTool(fen,a)];}catch(e){}
@@ -789,7 +807,7 @@ async function askCoach(q){
   }catch(err){
     if(err&&err.code==="not_granted"){coachOff();item.state="error";item.a="Claude isn't available on this page right now.";}
     else if(ac.signal.aborted){item.state="error";item.a=item.a||"Stopped.";}
-    else{item.state="error";item.a=(err&&err.text?err.text+"\n\n":"")+(err&&err.code==="rate_limited"?"Too many requests right now. Try again in a minute.":"Couldn't reach Claude for this one.");}
+    else{item.state="error";item.a=(err&&err.text?err.text+"\n\n":"")+coachError(err);}
   }
   renderChat();
 }
@@ -1481,7 +1499,7 @@ function exUpdate(){
 }
 function enterExplore(){
   if(!ex.loaded){ex.loaded=true;try{const s=JSON.parse(localStorage.getItem("mbm-explore")||"null");if(s&&s.sans){const g=new Chess(s.start||START);const ms=[];for(const san of s.sans){const m=g.move(san);if(!m)break;ms.push(m);}ex.start=s.start||START;ex.moves=ms;ex.ply=Math.min(s.ply||0,ms.length);}}catch(e){}
-    try{const a=localStorage.getItem("mbm-exauto");if(a)$("exAuto").value=a;}catch(e){}}
+    try{const a=localStorage.getItem("mbm-exauto");if(a)$("exAuto").value=a;else if(freeCoach())$("exAuto").value="click";}catch(e){}}
   setStatus("Explore","on");exUpdate();
 }
 
@@ -1732,7 +1750,7 @@ function exExplain(force){
   const ac=new AbortController();aborts.exp=ac;
   sampleFn(exPrompt(),{modelTier:"default",cache:!force,signal:ac.signal,onText:({text})=>{o.text=text;o.state="streaming";if(exKey()===k)renderExDeep(true);}})
     .then(res=>{o.text=res.text;o.state="done";exLocalSet(k,res.text);exCloudSet(k,res.text);})
-    .catch(err=>{if(err&&err.code==="not_granted")coachOff();o.state="error";o.err=ac.signal.aborted?"Stopped.":err&&err.code==="rate_limited"?"Too many requests right now. Try again in a minute.":"Couldn't reach Claude for this one.";if(ac.signal.aborted)ex.exp.delete(k);})
+    .catch(err=>{if(err&&err.code==="not_granted")coachOff();o.state="error";o.err=ac.signal.aborted?"Stopped.":coachError(err);if(ac.signal.aborted)ex.exp.delete(k);})
     .finally(()=>{if(exKey()===k)renderExDeep();});
 }
 const EX_SECTIONS=["IDEA","PROS","CONS","ALTERNATIVES","PLANS","TRAPS","PATTERN"];
@@ -1784,13 +1802,14 @@ async function exAsk(q){
   const prior=ex.chat.slice(0,-1).filter(c=>c.state==="done").slice(-2);
   const msgs=[{role:"user",content:exPrompt()},{role:"assistant",content:(o&&o.text)||"(no breakdown yet)"}];
   prior.forEach(c=>{msgs.push({role:"user",content:c.q});msgs.push({role:"assistant",content:c.a});});
-  msgs.push({role:"user",content:`Follow-up question about the same position (answer in under 150 words, plain text, moves in words with SAN in brackets; use check_move for any concrete move you discuss): ${q}`});
+  const ask=`Follow-up question about the same position (answer in under 150 words, plain text, moves in words with SAN in brackets; use check_move for any concrete move you discuss): ${q}`;
+  msgs.push({role:"user",content:freeCoach()?noTool(ask)+await checkNamedMoves(q,fen,ex.cur):ask});
   let tools=null;try{const L=await sampleFn.limits();if(L&&L.tools)tools=[checkMoveTool(fen,ex.cur)];}catch(e){}
   const ac=new AbortController();aborts[item.id]=ac;
   const onText=({text})=>{item.a=text;item.state="streaming";const p=document.querySelector(`[data-exchat="${item.id}"]`);if(p)p.textContent=text;};
   const run=t=>sampleFn(msgs,Object.assign({modelTier:"default",cache:false,signal:ac.signal,onText},t?{tools:t}:{}));
   try{let res;try{res=await run(tools);}catch(err){if(err&&err.code==="tools_unavailable"&&tools)res=await run(null);else throw err;}item.a=res.text;item.state="done";}
-  catch(err){item.state="error";item.a=(err&&err.text?err.text+"\n\n":"")+(err&&err.code==="rate_limited"?"Too many requests right now. Try again in a minute.":"Couldn't reach Claude for this one.");}
+  catch(err){item.state="error";item.a=(err&&err.text?err.text+"\n\n":"")+coachError(err);}
   if(exKey()===k)renderExDeep();
 }
 

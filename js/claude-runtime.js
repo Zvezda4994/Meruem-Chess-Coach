@@ -1,8 +1,9 @@
-/* Claude features outside claude.ai.
+/* The AI coach outside claude.ai.
    Inside a claude.ai artifact the host provides window.claude (sample, db, user). On a normal website this
-   file stands in for it: `sample` calls the Anthropic Messages API directly from the browser with the
-   visitor's own API key (kept in localStorage), streams text, and runs page-provided tools. `db` and `user`
-   are not available here, so the app falls back to localStorage. */
+   file stands in for it. With the visitor's own API key (kept in localStorage), `sample` calls the Anthropic
+   Messages API straight from the browser, streams text, and runs page-provided tools. Without a key it uses the
+   free coach Worker from js/config.js, if there is one. `db` and `user` are not available here, so the app
+   falls back to localStorage. */
 (function(){
 "use strict";
 if(window.claude&&window.claude.use)return;
@@ -10,6 +11,7 @@ const KEY="mbm-anthropic-key";
 // Edit these to use other models. "quick" is used for short per-move comments, "default" for deep dives.
 const MODELS={quick:"claude-haiku-5-5",default:"claude-sonnet-5-5",complex:"claude-sonnet-5-5"};
 const getKey=()=>{try{return localStorage.getItem(KEY)||"";}catch(e){return "";}};
+const freeOn=()=>!getKey()&&!!window.COACH_URL;
 const setKey=k=>{try{if(k)localStorage.setItem(KEY,k);else localStorage.removeItem(KEY);}catch(e){}};
 
 async function* sse(res){
@@ -24,9 +26,32 @@ async function* sse(res){
     }
   }
 }
+/* The free coach: same streaming, no tools. `reason` says which limit was hit (see worker/index.mjs). */
+async function sampleFree(messages,opts){
+  let res,text="";
+  try{
+    res=await fetch(window.COACH_URL,{method:"POST",signal:opts.signal,headers:{"content-type":"application/json"},
+      body:JSON.stringify({messages,tier:opts.modelTier==="quick"?"quick":"default"})});
+    if(!res.ok){
+      const {error}=await res.json().catch(()=>({}));
+      throw {code:res.status===429?"rate_limited":"error",reason:error,message:`HTTP ${res.status} ${error||""}`};
+    }
+    for await (const ev of sse(res)){
+      // Workers AI models answer in one of two shapes
+      const d=ev.choices&&ev.choices[0]&&ev.choices[0].delta;
+      const t=typeof ev.response==="string"?ev.response:d&&d.content;
+      if(!t)continue;
+      text+=t;if(opts.onText)opts.onText({text:text.replace(/\*\*/g,""),delta:t});
+    }
+  }catch(e){if((opts.signal&&opts.signal.aborted)||e.code)throw e;throw {code:"network",message:String(e.message||e),text};}
+  text=text.replace(/\*\*/g,"").trim();
+  if(!text)throw {code:"error",message:"Empty answer"};
+  return {text,truncated:false};
+}
 async function sample(input,opts={}){
-  const key=getKey();if(!key)throw {code:"not_granted",message:"No Anthropic API key set"};
   const messages=typeof input==="string"?[{role:"user",content:input}]:input.map(m=>({role:m.role,content:m.content}));
+  if(freeOn())return sampleFree(messages,opts);
+  const key=getKey();if(!key)throw {code:"not_granted",message:"No Anthropic API key set"};
   const tools=opts.tools&&opts.tools.length?opts.tools:null;
   const model=MODELS[opts.modelTier]||MODELS.default;
   let text="";
@@ -68,8 +93,8 @@ async function sample(input,opts={}){
   }
   return {text,truncated:true};
 }
-sample.limits=async()=>({tools:{maxCount:8}});
+sample.limits=async()=>freeOn()?{}:{tools:{maxCount:8}};
 sample.json=async(input,opts)=>JSON.parse((await sample(input,opts)).text);
-window.claude={use:async name=>name==="sample"&&getKey()?sample:null};
-window.MBMKey={get:getKey,set:setKey};
+window.claude={use:async name=>name==="sample"&&(getKey()||freeOn())?sample:null};
+window.MBMKey={get:getKey,set:setKey,free:freeOn};
 })();

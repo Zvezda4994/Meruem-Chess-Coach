@@ -174,8 +174,9 @@
   </div>
 
   <section class="card" id="aiCard">
-    <h2>Claude features (optional)</h2>
-    <p class="why muted" style="margin:0">Move explanations, the Explore deep dives and the ask box use Claude. Paste an Anthropic API key to turn them on. It's stored only in this browser and sent only to api.anthropic.com. Everything else works without it.</p>
+    <h2>AI coach (optional)</h2>
+    <p class="why muted" style="margin:0" id="freeNote" hidden>Move explanations, the Explore deep dives and the ask box are on and free. They run on an open model on Cloudflare, with a limit per person and per day. What gets sent is the position, the moves, your rating and your question. If you have an Anthropic API key you can paste it to use Claude instead, which is better at this. The key is stored only in this browser and sent only to api.anthropic.com.</p>
+    <p class="why muted" style="margin:0" id="keyNote">Move explanations, the Explore deep dives and the ask box use Claude. Paste an Anthropic API key to turn them on. It's stored only in this browser and sent only to api.anthropic.com. Everything else works without it.</p>
     <form class="fen" id="keyForm" autocomplete="off"><input type="password" id="keyInput" placeholder="sk-ant-…" aria-label="Anthropic API key"><button class="btn small" type="submit">Save</button><button class="btn small" type="button" id="keyClear">Remove</button></form>
     <p class="muted" id="keyState" style="margin:0;font-size:.82rem"></p>
   </section>
@@ -186,6 +187,7 @@
 <script src="data/lessons.js"></script>
 <script src="data/openings.js"></script>
 <script src="maia/moves.js"></script>
+<script src="js/config.js"></script>
 <script src="js/claude-runtime.js"></script>
 <script src="js/notation.js"></script>
 <script src="js/position.js"></script>
@@ -194,7 +196,8 @@
 (function(){
   const st=document.getElementById("keyState"),k=window.MBMKey;
   if(!k){document.getElementById("aiCard").hidden=true;return;}
-  st.textContent=k.get()?"A key is saved in this browser. Claude features are on.":"No key saved. Claude features are off.";
+  document.getElementById("freeNote").hidden=!k.free();document.getElementById("keyNote").hidden=k.free();
+  st.textContent=k.free()?"No key saved. Using the free coach.":k.get()?"A key is saved in this browser. Claude features are on.":"No key saved. Claude features are off.";
   document.getElementById("keyForm").onsubmit=e=>{e.preventDefault();const v=document.getElementById("keyInput").value.trim();if(!v)return;k.set(v);location.reload();};
   document.getElementById("keyClear").onclick=()=>{k.set("");location.reload();};
 })();
