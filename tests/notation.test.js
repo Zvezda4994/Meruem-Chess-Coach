@@ -43,3 +43,14 @@ test("illegal and unreadable input",()=>{
   assert.match(parseMoves("Qh5",START).error,/no queen moves/);
   assert.match(parseMoves("zz",START).error,/Couldn't read/);
 });
+test("everyday ways of writing a move",()=>{
+  assert.equal(sans("e4."),"e4");assert.equal(sans("1.e4 e5 2.Nf3 Nc6 1-0"),"e4 e5 Nf3 Nc6");
+  const c=new Chess("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
+  assert.equal(sans("short castle",c),"O-O");assert.equal(sans("queen side castle",c),"O-O-O");
+  const p=new Chess("1n2k3/P7/8/8/8/8/8/4K3 w - - 0 1");
+  assert.equal(sans("a8 queen",p),"a8=Q");assert.equal(sans("a8 promote to knight",p),"a8=N");
+  const e=new Chess("rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3");
+  assert.equal(sans("exd6 e.p.",e),"exd6");
+  const q=new Chess("4k3/8/8/8/8/8/8/3QK3 w - - 0 1");
+  const r=parseMoves("queen to d8 check",q);assert.equal(r.error,undefined);assert.equal(r.moves[0].san,"Qd8+");
+});
