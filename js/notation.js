@@ -7,16 +7,19 @@ const cap=s=>s.charAt(0).toUpperCase()+s.slice(1);
 const PIECE_WORD={king:"K",queen:"Q",rook:"R",castle:"R",bishop:"B",knight:"N",horse:"N",pawn:""};
 function normInput(t){
   let s=" "+t.replace(/[!?#+]/g," ").replace(/[,;]/g," ")+" ";
+  s=s.replace(/\b(check\s*mate|check|mate|en\s+passant|e\.?p)\b\.?/gi," ").replace(/\s(1-0|0-1|1\/2-1\/2|\*)\s*$/," ");
+  s=s.replace(/\b(short|long|king\s*side|queen\s*side)\s+(castles?|castling)\b/gi,"castle $1");
   s=s.replace(/\b(castles?|castling)\s+(long|queen\s*side)\b/gi," o-o-o ").replace(/\b(castles?|castling)(\s+(short|king\s*side))?\b/gi," o-o ");
   s=s.replace(/\b([a-h][1-8])\s+to\s+([a-h][1-8])\b/gi,"$1$2");
   s=s.replace(/\b(king|queen|rook|bishop|knight|horse|pawn)s?\b/gi,(_,w)=>" "+PIECE_WORD[w.toLowerCase()]+"_");
   s=s.replace(/\b(takes|captures|capture|take)\b/gi," x ").replace(/\b(to|on|the|moves|move|goes|go|from|at)\b/gi," ");
   s=s.replace(/\b(promotes?|promoting)\s*(to\s*)?([qrbn])\b/gi,"=$3").replace(/\b(promotes?|promoting)\s*(to\s*)?(Q|R|B|N)_/g,"=$3");
+  s=s.replace(/\b([a-h][18])\s+([QRBN])_(?!\s*(x\s*)?[a-h])/g,"$1=$2"); // "a8 queen"
   s=s.replace(/([KQRBN]?)_\s*([a-h]?[1-8]?)\s*(x?)\s*([a-h][1-8])/gi,"$1$2$3$4");
   s=s.replace(/_/g,"");
   s=s.replace(/\b([a-h][1-8])\s*-\s*([a-h][1-8])\b/gi,"$1$2");
   s=s.replace(/\s+x\s+/g,"x").replace(/\s*=\s*/g,"=");
-  return s.replace(/\b\d+\.(\.\.)?/g," ").replace(/\.\.\./g," ").trim();
+  return s.replace(/\b\d+\.(\.\.)?/g," ").replace(/\.\.\./g," ").replace(/\.(?=\s|$)/g," ").trim();
 }
 function matchToken(tok,g){
   const legal=g.moves({verbose:true});

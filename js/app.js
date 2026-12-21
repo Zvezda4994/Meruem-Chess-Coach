@@ -2,6 +2,7 @@
 (function(){
 "use strict";
 const $=id=>document.getElementById(id);
+const {positionKey,setupFen}=window.Position;
 const GLYPH={k:"♚",q:"♛",r:"♜",b:"♝",n:"♞",p:"♟"};
 const NAME={p:"pawn",n:"knight",b:"bishop",r:"rook",q:"queen",k:"king"};
 const VAL={p:1,n:3,b:3,r:5,q:9,k:0};
@@ -76,7 +77,8 @@ Engine.ready.then(()=>{engineUp=true;if(!busy&&mode!=="learn"&&mode!=="explore")
 function toCp(s){if(!s)return 0;if(s.mate!==undefined){if(s.mate===0)return -10000;return s.mate>0?10000-s.mate*10:-10000-s.mate*10;}return s.cp;}
 function winPct(cp){const c=Math.max(-1000,Math.min(1000,cp));return 50+50*(2/(1+Math.exp(-0.00368208*c))-1);}
 function fmtScore(s){if(s.mate!==undefined)return (s.mate>0?"#":"#-")+Math.abs(s.mate);const p=s.cp/100;return (p>0?"+":"")+p.toFixed(2);}
-function flip(s){return s.mate!==undefined?{mate:-s.mate}:{cp:-s.cp};}
+// `over` marks a score from a finished game (mate on the board, or a draw)
+function flip(s){const f=s.mate!==undefined?{mate:-s.mate}:{cp:-s.cp};if(s.over)f.over=true;return f;}
 function uciObj(u){return {from:u.slice(0,2),to:u.slice(2,4),promotion:u[4]||"q"};}
 function pvMoves(fen,pv,n){const g=new Chess(fen);const out=[];for(const u of pv.slice(0,n)){const m=g.move(uciObj(u));if(!m)break;out.push(m);}return out;}
 function numbered(fen,sans){const parts=fen.split(" ");let no=+parts[5];let white=parts[1]==="w";const out=[];sans.forEach((s,i)=>{if(white)out.push(no+". "+s);else out.push(i===0?no+"… "+s:s);if(!white)no++;white=!white;});return out.join(" ");}
@@ -109,6 +111,7 @@ function evalWords(score,color){ // score from `color`'s point of view
   const me=mode==="play"?(color===playerColor?"You":"The bot"):(color==="w"?"White":"Black");
   const them=mode==="play"?(color===playerColor?"The bot":"You"):(color==="w"?"Black":"White");
   const verb=n=>(n==="You"?"You're":n+" is");
+  if(score.over){if(score.mate===undefined)return "The game is drawn";const n=score.mate>0?me:them;return `Checkmate, ${n==="You"?"you win":n.replace("The","the")+" wins"}`;}
   if(score.mate!==undefined){if(score.mate>0)return `${me} can force checkmate in ${score.mate}`;if(score.mate<0)return `${them} can force checkmate in ${-score.mate}`;return `${me} ${me==="You"?"are":"is"} checkmated`;}
   const c=score.cp,a=Math.abs(c),who=c>=0?me:them;
   if(a<40)return "Roughly equal";
@@ -132,8 +135,9 @@ let current=null;               // graded move shown in the feedback card
 let now=null;                   // "best move here" panel state (free mode)
 let arrows=[];
 let preview=null;               // {fen,moves:[verbose],step,title}
-let setup={map:{},turn:"w",pick:{type:"q",color:"w"}};
+let setup={map:{},turn:"w",loaded:null,pick:{type:"q",color:"w"}};
 let sampleFn=null,sampleOff=false;
+function coachOff(){sampleOff=true;const el=$("keyState");if(el)el.textContent="Anthropic rejected the saved key, so Claude features are off. Paste a new one.";}
 const aborts={};
 try{if(window.claude&&window.claude.use){window.claude.use("sample").then(s=>{sampleFn=s;renderFeedback();renderNow();renderCoach();}).catch(()=>{});}}catch(e){}
 try{const s=JSON.parse(localStorage.getItem("mbm-settings")||"{}");if(s.color)$("selColor").value=s.color;if(s.bot)$("selLevel").value=s.bot;if(s.pause!=null)$("chkPause").checked=s.pause;if(s.talk)$("selTalk").value=s.talk;if(s.style)$("selStyle").value=s.style;}catch(e){}
@@ -251,7 +255,7 @@ function onSquare(sq){
   const p=game.get(sq),turn=game.turn();
   if(selected){
     const mv=game.moves({square:selected,verbose:true}).find(m=>m.to===sq);
-    if(mv){const from=selected;selected=null;hintSq=null;userMove({from,to:sq,promotion:"q"});return;}
+    if(mv){const from=selected;selected=null;hintSq=null;clearTyped();userMove({from,to:sq,promotion:"q"});return;}
   }
   selected=(p&&p.color===turn&&sq!==selected)?sq:null;
   renderBoard();
@@ -295,8 +299,8 @@ async function userMove(m){
   const bestCp=toCp(a.lines[0].score);
   let afterCp,replyPv=[],afterScore;
   const same=a.lines.find(l=>l.pv[0]===playedUci||l.pv[0]===mv.from+mv.to);
-  if(game.in_checkmate()){afterScore={mate:1};afterCp=10000;}
-  else if(game.game_over()){afterScore={cp:0};afterCp=0;}
+  if(game.in_checkmate()){afterScore={mate:1,over:true};afterCp=10000;}
+  else if(game.game_over()){afterScore={cp:0,over:true};afterCp=0;}
   else if(same){afterScore=same.score;afterCp=toCp(same.score);replyPv=same.pv.slice(1);}
   else{
     const r=await Engine.search(game.fen(),{multipv:1});
@@ -305,7 +309,7 @@ async function userMove(m){
   if(!game.game_over())setEval(whitePOV(afterScore,mv.color));
   let drop=Math.max(0,winPct(bestCp)-winPct(afterCp));
   let grade;
-  if(playedUci===bestUci||mv.from+mv.to===bestUci.slice(0,4))grade="Best";
+  if(playedUci===bestUci)grade="Best";
   else if(drop<2)grade="Excellent";else if(drop<5)grade="Good";else if(drop<10)grade="Inaccuracy";else if(drop<20)grade="Mistake";else grade="Blunder";
   // Win% flattens out in already-decided positions; mates still matter.
   const bs=a.lines[0].score;
@@ -382,7 +386,9 @@ function endGame(){
   setStatus("Game over","on");
   current=current||{};current.end=msg;now=null;renderNow();renderFeedback();renderMoves();
   const last=records[records.length-1];
-  if(last&&!last.evalW)last.evalW=game.in_checkmate()?(loser==="w"?{mate:-1}:{mate:1}):{cp:0};
+  const final=game.in_checkmate()?{mate:loser==="w"?-1:1,over:true}:{cp:0,over:true};
+  if(last&&!last.evalW)last.evalW=final;
+  setEval(final);
   if(mode==="play")finishReview(msg,loser);
 }
 
@@ -439,7 +445,7 @@ async function askClaude(obj,promptText,key,rerender,tier="quick"){
     const res=await sampleFn(promptText,{modelTier:tier,signal:ac.signal,onText:({text})=>{obj.claude=text;obj.claudeState="streaming";const p=document.querySelector(`[data-coach="${key}"]`);if(p)p.textContent=text;}});
     obj.claude=res.text;obj.claudeState="done";
   }catch(err){
-    if(err&&err.code==="not_granted"){sampleOff=true;obj.claudeState="na";}
+    if(err&&err.code==="not_granted"){coachOff();obj.claudeState="na";}
     else if(ac.signal.aborted)obj.claudeState="idle";
     else{obj.claudeState="error";obj.claudeErr=err&&err.code==="rate_limited"?"Too many requests right now. Try again in a minute.":"Couldn't reach Claude for this one.";}
   }
@@ -606,12 +612,13 @@ function principleChecks(rec){
   const n=+rec.fenBefore.split(" ")[5];
   const prior=game.history({verbose:true}).slice(0,-1).filter(m=>m.color===mv.color);
   const g0=new Chess(rec.fenBefore);
-  if(mv.piece==="q"&&!mv.captured&&n<=6)out.push({tag:"Brought the queen out early",text:"Early queen trips usually get chased by the opponent's knights and bishops, and every chase costs you a move."});
-  else if(n<=8&&!mv.captured&&mv.piece!=="p"&&mv.piece!=="k"&&prior.some(m=>m.to===mv.from)){
-    const home=(mv.color==="w"?["b1","g1","c1","f1"]:["b8","g8","c8","f8"]).filter(s=>{const p=g0.get(s);return p&&p.color===mv.color&&(p.type==="n"||p.type==="b");}).length;
-    if(home>=2)out.push({tag:"Moved the same piece twice in the opening",text:"You moved a piece that had already moved while others are still at home. Get each piece out once first."});
+  const home=(mv.color==="w"?["b1","g1","c1","f1"]:["b8","g8","c8","f8"]).filter(s=>{const p=g0.get(s);return p&&p.color===mv.color&&(p.type==="n"||p.type==="b");}).length;
+  const rights=rec.fenBefore.split(" ")[2],canCastle=mv.color==="w"?/[KQ]/.test(rights):/[kq]/.test(rights);
+  if(mv.piece==="q"&&!mv.captured&&n<=6&&home>=2)out.push({tag:"Brought the queen out early",text:"Early queen trips usually get chased by the opponent's knights and bishops, and every chase costs you a move."});
+  else if(n<=8&&!mv.captured&&mv.piece!=="p"&&mv.piece!=="k"&&prior.some(m=>m.to===mv.from)&&home>=2){
+    out.push({tag:"Moved the same piece twice in the opening",text:"You moved a piece that had already moved while others are still at home. Get each piece out once first."});
   }
-  if(mv.piece==="k"&&!mv.flags.includes("k")&&!mv.flags.includes("q")&&n<=15&&!g0.in_check())out.push({tag:"Moved the king instead of castling",text:"Walking the king early gives up castling. In the opening, castle instead."});
+  if(mv.piece==="k"&&!mv.flags.includes("k")&&!mv.flags.includes("q")&&n<=15&&canCastle&&!g0.in_check())out.push({tag:"Moved the king instead of castling",text:"Walking the king early gives up castling. In the opening, castle instead."});
   return out;
 }
 /* Pattern tags for the review and the all-games tally */
@@ -780,7 +787,7 @@ async function askCoach(q){
     try{res=await run(tools);}catch(err){if(err&&err.code==="tools_unavailable"&&tools)res=await run(null);else throw err;}
     item.a=res.text;item.state="done";
   }catch(err){
-    if(err&&err.code==="not_granted"){sampleOff=true;item.state="error";item.a="Claude isn't available on this page right now.";}
+    if(err&&err.code==="not_granted"){coachOff();item.state="error";item.a="Claude isn't available on this page right now.";}
     else if(ac.signal.aborted){item.state="error";item.a=item.a||"Stopped.";}
     else{item.state="error";item.a=(err&&err.text?err.text+"\n\n":"")+(err&&err.code==="rate_limited"?"Too many requests right now. Try again in a minute.":"Couldn't reach Claude for this one.");}
   }
@@ -1085,7 +1092,7 @@ function resetUI(){
   $("previewBar").hidden=true;
 }
 function loadPosition(fen){
-  startFen=fen;game.load(fen);resetUI();
+  startFen=fen;game.load(fen);resetUI();clearTyped();
   renderBoard();renderFeedback();renderNow();renderMoves();renderReview();renderCoach();
   if(game.game_over()){endGame();return;}
   if(mode==="play"&&game.turn()!==playerColor)Engine.ready.then(botMove);else analyzeCurrent();
@@ -1115,7 +1122,7 @@ $("selStyle").onchange=()=>{saveSettings();if($("selStyle").value==="maia")Maia.
 /* ---------- Modes ---------- */
 function setMode(m,keepPosition){
   if(busy&&m!==mode){setStatus("Wait for the engine to finish","busy");return;}
-  const prev=mode;mode=m;
+  const prev=mode;mode=m;clearTyped();
   $("tabLearn").setAttribute("aria-selected",m==="learn");$("tabExplore").setAttribute("aria-selected",m==="explore");
   $("tabPlay").setAttribute("aria-selected",m==="play");$("tabFree").setAttribute("aria-selected",m==="free");$("tabSetup").setAttribute("aria-selected",m==="setup");
   $("palette").hidden=m!=="setup";$("setupCard").hidden=m!=="setup";
@@ -1159,7 +1166,7 @@ $("tabSetup").onclick=()=>{if(mode!=="setup")setMode("setup");};
 /* ---------- Setup editor ---------- */
 function mapFromFen(fen){const g=new Chess(fen);const m={};for(const f of "abcdefgh")for(let r=1;r<=8;r++){const p=g.get(f+r);if(p)m[f+r]=p;}return m;}
 function enterSetup(){
-  setup.map=mapFromFen(game.fen());setup.turn=game.turn();$("setupTurn").value=setup.turn;$("fenInput").value="";$("setupErr").hidden=true;
+  setup.loaded=game.fen();setup.map=mapFromFen(setup.loaded);setup.turn=game.turn();$("setupTurn").value=setup.turn;$("fenInput").value="";$("setupErr").hidden=true;
   renderPalette();renderBoard();renderFeedback();renderNow();
 }
 function renderPalette(){
@@ -1182,15 +1189,6 @@ function setupTap(sq){
   }
   $("setupErr").hidden=true;renderBoard();
 }
-function fenFromSetup(){
-  let rows=[];
-  for(let r=8;r>=1;r--){let row="",e=0;for(const f of "abcdefgh"){const p=setup.map[f+r];if(!p){e++;continue;}if(e){row+=e;e=0;}row+=p.color==="w"?p.type.toUpperCase():p.type;}if(e)row+=e;rows.push(row);}
-  const at=(s,t,c)=>{const p=setup.map[s];return p&&p.type===t&&p.color===c;};
-  let cs="";
-  if(at("e1","k","w")){if(at("h1","r","w"))cs+="K";if(at("a1","r","w"))cs+="Q";}
-  if(at("e8","k","b")){if(at("h8","r","b"))cs+="k";if(at("a8","r","b"))cs+="q";}
-  return `${rows.join("/")} ${setup.turn} ${cs||"-"} - 0 1`;
-}
 function validateSetup(fen){
   const pcs=Object.entries(setup.map);
   const kings=c=>pcs.filter(([,p])=>p.type==="k"&&p.color===c).length;
@@ -1202,20 +1200,20 @@ function validateSetup(fen){
   return null;
 }
 function finishSetup(target){
-  const fen=fenFromSetup();const err=validateSetup(fen);
+  const fen=setupFen(setup.map,setup.turn,setup.loaded);const err=validateSetup(fen);
   if(err){$("setupErr").textContent=err;$("setupErr").hidden=false;return;}
   if(target==="play"){playerColor=setup.turn;orient=playerColor;$("selColor").value=playerColor;}
   setMode(target,true);
   loadPosition(fen);
 }
 $("setupTurn").onchange=()=>{setup.turn=$("setupTurn").value;};
-$("setupStart").onclick=()=>{setup.map=mapFromFen(START);setup.turn="w";$("setupTurn").value="w";renderBoard();};
+$("setupStart").onclick=()=>{setup.loaded=START;setup.map=mapFromFen(START);setup.turn="w";$("setupTurn").value="w";renderBoard();};
 $("setupClear").onclick=()=>{setup.map={};renderBoard();};
 $("setupFlip").onclick=()=>{orient=orient==="w"?"b":"w";renderBoard();};
 $("fenLoad").onclick=()=>{
   const f=$("fenInput").value.trim();const g=new Chess();
   if(!f||!g.load(f)){$("setupErr").textContent="That FEN couldn't be read. It should look like: rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";$("setupErr").hidden=false;return;}
-  setup.map=mapFromFen(f);setup.turn=g.turn();$("setupTurn").value=setup.turn;$("setupErr").hidden=true;renderBoard();
+  setup.loaded=g.fen();setup.map=mapFromFen(f);setup.turn=g.turn();$("setupTurn").value=setup.turn;$("setupErr").hidden=true;renderBoard();
 };
 $("setupDone").onclick=()=>finishSetup("free");
 $("setupPlay").onclick=()=>finishSetup("play");
@@ -1252,6 +1250,7 @@ function learnArrows(){
 }
 function clearLearnTimer(){if(learn&&learn.timer){clearTimeout(learn.timer);learn.timer=null;}}
 function openLesson(id,opts={}){
+  clearTyped();
   clearLearnTimer();
   const l=byId[id]||LESSONS[0];if(!l)return;
   const drill=opts.drill!=null?opts.drill:(learn?learn.drill:false);
@@ -1285,7 +1284,7 @@ function finishDrill(){
 function learnTap(sq){
   if(!learnMyTurn())return;
   const g=learnGame();const p=g.get(sq);
-  if(selected){const mv=g.moves({square:selected,verbose:true}).find(m=>m.to===sq);if(mv){const from=selected;selected=null;learnTry(from,sq);return;}}
+  if(selected){const mv=g.moves({square:selected,verbose:true}).find(m=>m.to===sq);if(mv){const from=selected;selected=null;clearTyped();learnTry(from,sq);return;}}
   selected=(p&&p.color===g.turn()&&sq!==selected)?sq:null;
   renderBoard();
 }
@@ -1434,7 +1433,6 @@ document.addEventListener("keydown",e=>{
 /* ---------- Explore ---------- */
 const ex={start:START,moves:[],ply:0,tok:0,timer:null,cur:null,prev:null,exp:new Map(),chat:[]};
 const exCache=new Map();
-function epd(fen){return fen.split(" ").slice(0,4).join(" ");}
 function exGameAt(ply){const g=new Chess(ex.start);for(const m of ex.moves.slice(0,ply))g.move(m.san);return g;}
 function exGame(){return exGameAt(ex.ply);}
 function exploreView(){const g=exGame();const last=ex.ply?ex.moves[ex.ply-1]:null;return {get:sq=>g.get(sq),last,live:!g.game_over(),g};}
@@ -1452,12 +1450,12 @@ function exploreTap(sq){
   selected=(p&&p.color===g.turn()&&sq!==selected)?sq:null;renderBoard();
 }
 function exPlay(san){
-  const g=exGame();const m=g.move(san);if(!m)return;
+  const g=exGame();const m=g.move(san);if(!m)return;clearTyped();
   const nx=ex.moves[ex.ply];
   if(nx&&nx.san===m.san){ex.ply++;}else{ex.moves=ex.moves.slice(0,ex.ply).concat(m);ex.ply++;}
   exUpdate();
 }
-function exGo(ply){ex.ply=Math.max(0,Math.min(ex.moves.length,ply));exUpdate();}
+function exGo(ply){clearTyped();ex.ply=Math.max(0,Math.min(ex.moves.length,ply));exUpdate();}
 function exAnalyze(fen){
   if(exCache.has(fen))return exCache.get(fen);
   const p=Engine.search(fen,{multipv:5,depth:16,mt:1200}).then(r=>({fen,...r}));
@@ -1470,7 +1468,7 @@ function exUpdate(){
   clearTimeout(ex.timer);const tok=++ex.tok;
   ex.timer=setTimeout(async()=>{
     const g=exGame();
-    if(g.game_over()){setStatus(g.in_checkmate()?"Checkmate":"Draw","on");setEval(g.in_checkmate()?(g.turn()==="w"?{mate:-1}:{mate:1}):{cp:0});
+    if(g.game_over()){setStatus(g.in_checkmate()?"Checkmate":"Draw","on");setEval(g.in_checkmate()?{mate:g.turn()==="w"?-1:1,over:true}:{cp:0,over:true});
       if(ex.ply>0){ex.prev=await exAnalyze(exGameAt(ex.ply-1).fen());if(tok!==ex.tok)return;}renderExplore();exMaybeExplain();return;}
     const fen=g.fen();await Engine.ready;
     setStatus("Analyzing…","busy");
@@ -1488,7 +1486,7 @@ function enterExplore(){
 }
 
 /* --- Opening names --- */
-function openingAt(fen){const o=window.OPENINGS&&window.OPENINGS[epd(fen)];return o?{eco:o[0],name:o[1]}:null;}
+function openingAt(fen){const o=window.OPENINGS&&window.OPENINGS[positionKey(fen)];return o?{eco:o[0],name:o[1]}:null;}
 function exOpening(){
   for(let p=ex.ply;p>=0;p--){const o=openingAt(exGameAt(p).fen());if(o)return {...o,ply:p};}
   return null;
@@ -1626,7 +1624,7 @@ function moveFacts(g0,m,g1){
   const center=["d4","e4","d5","e5"].filter(s=>(A1[c][s]||[]).some(a=>a.sq===m.to));
   if(center.length&&m.piece!=="k")out.push(`Controls center square${center.length>1?"s":""} ${center.join(", ")}.`);
   if((m.piece==="n"||m.piece==="b")&&m.from[1]===(c==="w"?"1":"8"))out.push("Develops a minor piece off the back rank.");
-  if(m.piece==="q"&&+g0.fen().split(" ")[5]<=6&&!m.captured)out.push("Early queen move: it can become a target for the opponent's minor pieces.");
+  if(m.piece==="q"&&+g0.fen().split(" ")[5]<=6&&!m.captured&&devCount(g0,c)<=2)out.push("Early queen move: it can become a target for the opponent's minor pieces.");
   if(m.piece==="p"){
     const bishops=pieces(g1).filter(p=>p.color===c&&p.type==="b");
     const gained=bishops.filter(b=>attacksFrom(g1,b.sq,b).length>attacksFrom(g0,b.sq,b).length);
@@ -1647,11 +1645,11 @@ function gradeMove(prev,cur,m,g1){
   const uci=m.from+m.to+(m.promotion||"");
   const best=prev.lines[0];let after;
   const same=prev.lines.find(l=>l.pv[0]===uci||l.pv[0]===m.from+m.to);
-  if(g1.in_checkmate())after={mate:1};else if(g1.game_over())after={cp:0};
+  if(g1.in_checkmate())after={mate:1,over:true};else if(g1.game_over())after={cp:0,over:true};
   else if(same)after=same.score;else if(cur)after=flip(cur.lines[0].score);else return null;
   let drop=Math.max(0,winPct(toCp(best.score))-winPct(toCp(after)));
   let grade;const bu=best.pv[0];
-  if(bu===uci||bu.slice(0,4)===m.from+m.to)grade="Best";
+  if(bu===uci)grade="Best";
   else if(drop<2)grade="Excellent";else if(drop<5)grade="Good";else if(drop<10)grade="Inaccuracy";else if(drop<20)grade="Mistake";else grade="Blunder";
   if(grade!=="Best"&&after.mate!==undefined&&after.mate<0&&!(best.score.mate<0))grade="Blunder";
   return {grade,after,best,drop};
@@ -1659,7 +1657,7 @@ function gradeMove(prev,cur,m,g1){
 
 /* --- Claude deep dive --- */
 function hashKey(s){let h1=0x811c9dc5,h2=0x01000193^s.length;for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);h1=Math.imul(h1^c,16777619);h2=Math.imul(h2^c,2246822519)^(h2>>>13);}return ((h1>>>0).toString(16).padStart(8,"0")+(h2>>>0).toString(16).padStart(8,"0"));}
-function exKey(){const g0=ex.ply?exGameAt(ex.ply-1):null;const m=ex.ply?ex.moves[ex.ply-1]:null;return "x"+hashKey((g0?epd(g0.fen()):"")+"|"+(m?m.san:"")+"|"+epd(exGame().fen()));}
+function exKey(){const g0=ex.ply?exGameAt(ex.ply-1):null;const m=ex.ply?ex.moves[ex.ply-1]:null;return "x"+hashKey((g0?positionKey(g0.fen()):"")+"|"+(m?m.san:"")+"|"+positionKey(exGame().fen()));}
 function exLocalGet(k){try{const c=JSON.parse(localStorage.getItem("mbm-exp")||"{}");return c[k]||null;}catch(e){return null;}}
 function exLocalSet(k,t){try{const c=JSON.parse(localStorage.getItem("mbm-exp")||"{}");c[k]=t;const ks=Object.keys(c);if(ks.length>300)delete c[ks[0]];localStorage.setItem("mbm-exp",JSON.stringify(c));}catch(e){}}
 async function exCloudGet(k){try{if(!cloudDb||!cloudUid)return null;const s=await cloudDb.doc("data/users/"+cloudUid+"/"+k).get();return s.exists?(s.data()||{}).text||null:null;}catch(e){return null;}}
@@ -1734,7 +1732,7 @@ function exExplain(force){
   const ac=new AbortController();aborts.exp=ac;
   sampleFn(exPrompt(),{modelTier:"default",cache:!force,signal:ac.signal,onText:({text})=>{o.text=text;o.state="streaming";if(exKey()===k)renderExDeep(true);}})
     .then(res=>{o.text=res.text;o.state="done";exLocalSet(k,res.text);exCloudSet(k,res.text);})
-    .catch(err=>{if(err&&err.code==="not_granted")sampleOff=true;o.state="error";o.err=ac.signal.aborted?"Stopped.":err&&err.code==="rate_limited"?"Too many requests right now. Try again in a minute.":"Couldn't reach Claude for this one.";if(ac.signal.aborted)ex.exp.delete(k);})
+    .catch(err=>{if(err&&err.code==="not_granted")coachOff();o.state="error";o.err=ac.signal.aborted?"Stopped.":err&&err.code==="rate_limited"?"Too many requests right now. Try again in a minute.":"Couldn't reach Claude for this one.";if(ac.signal.aborted)ex.exp.delete(k);})
     .finally(()=>{if(exKey()===k)renderExDeep();});
 }
 const EX_SECTIONS=["IDEA","PROS","CONS","ALTERNATIVES","PLANS","TRAPS","PATTERN"];
@@ -1899,6 +1897,7 @@ function typeTargetGame(){
   if(mode==="play"||mode==="free")return game;
   return null;
 }
+function clearTyped(){mvMsg("");$("mvAmbig").hidden=true;$("mvInput").value="";$("mvPreview").textContent="";}
 function mvMsg(t,bad){const el=$("mvMsg");el.textContent=t;el.className="mvmsg"+(bad?" bad":"");el.hidden=!t;}
 async function applyTyped(text){
   const g=typeTargetGame();if(!g){mvMsg("Typing moves works in Learn, Explore, Play and Move both sides.",true);return;}
