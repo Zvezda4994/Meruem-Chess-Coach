@@ -46,11 +46,12 @@ index.html
 css/styles.css
 js/app.js               board, engine, game flow, coach, explorer, review, lessons
 js/notation.js          typed-move parser
+js/position.js          position keys and set-up board FENs
 js/claude-runtime.js    Anthropic API client (streaming + tool calls)
 data/                   lessons and opening names
 maia/                   Maia model, worker and ONNX Runtime
 vendor/                 chess.js and Stockfish
-tests/                  parser tests
+tests/                  unit tests, and a browser test in tests/browser
 ```
 
 ## Running it
@@ -59,10 +60,17 @@ The engines run in Web Workers, so the page needs to be served over HTTP rather 
 
 ```bash
 npm start      # http://localhost:8080
-npm test       # parser tests, Node 18+
+npm test       # unit tests, Node 18+
 ```
 
 `python3 -m http.server` works too.
+
+There's also a browser test that opens the page in headless Chrome and plays with it: Stockfish, Maia, typed moves, the set-up board, coaching (with a fake API) and phone widths. I run it before pushing. It needs Chrome and takes under a minute.
+
+```bash
+npm install
+npm run test:browser
+```
 
 To turn on the explanations and the question box, paste an Anthropic API key into the card at the bottom of the page. It's saved in your browser's localStorage and only ever sent to `api.anthropic.com`. Everything else works without one.
 
