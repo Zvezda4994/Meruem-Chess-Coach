@@ -74,9 +74,15 @@ test("the free coach works without a key and explains its limits",async()=>{
   await p.fill("#askInput","Is Nf3 good?");await p.press("#askInput","Enter");
   await p.waitForFunction(()=>/Develop your knight/.test(document.getElementById("chat").textContent));
   const prompt=sent[0].messages[0].content;assert.match(prompt,/Engine check of Nf3/);assert.doesNotMatch(prompt,/check_move/);
+  // a false claim is asked for again, then replaced with the engine's facts, and never shown
+  const before=sent.length;reply={status:200,body:'data: {"choices":[{"delta":{"content":"Your queen on h5 is attacking f7."}}]}\n\ndata: [DONE]\n\n'};
+  await p.fill("#askInput","Is e4 good?");await p.press("#askInput","Enter");
+  await p.waitForFunction(()=>/couldn't check my answer/.test(document.getElementById("chat").textContent));
+  assert.equal(sent.length,before+2);assert.doesNotMatch(await text(p,"#chat"),/queen on h5/);
   reply={status:429,body:'{"error":"visitor_day"}'};await p.fill("#askInput","And now?");await p.press("#askInput","Enter");
   await p.waitForFunction(()=>/all the free coaching for today/.test(document.getElementById("chat").textContent));
-  await p.click("#tabExplore");assert.equal(await p.inputValue("#exAuto"),"click");return p;
+  await p.click("#tabExplore");assert.equal(await p.inputValue("#exAuto"),"click");
+  await type(p,"e4");await p.waitForTimeout(500);assert.equal(await p.locator("#exExplainBtn").count(),0);return p;
 });
 for(const width of [320,375])test(`every tab fits a ${width}px phone`,async()=>{
   const p=await open({viewport:{width,height:700},isMobile:true,hasTouch:true});await status(p,"Your move");

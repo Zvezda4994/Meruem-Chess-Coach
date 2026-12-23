@@ -344,17 +344,21 @@ function buildFacts(rec,a){
   const base=material(new Chess(rec.fenBefore),me);
   const best=a.lines[0];const bm=rec.best;
   if(rec.grade==="Best")f.push("This was the strongest move in the position.");
+  else if(rec.grade==="Excellent")f.push("This was about as good as the engine's first choice.");
   else if(bm){
     if(bm.san.includes("#"))f.push(`Checkmate was available: ${describe(bm).replace(/, checkmate$/,"").toLowerCase()}.`);
     else if(best.score.mate!==undefined&&best.score.mate>0)f.push(`The best move starts a forced checkmate in ${best.score.mate}.`);
-    else if(bm.captured)f.push(`The best move wins the ${NAME[bm.captured]} on ${bm.to}.`);
     const gain=matSettled(rec.fenBefore,best.pv,6,me)-base;
+    if(bm.captured&&best.score.mate===undefined)f.push(gain>0?`The best move wins the ${NAME[bm.captured]} on ${bm.to}.`:`The best move trades on ${bm.to}. Nobody comes out ahead in material.`);
     if(gain>=2&&!bm.san.includes("#"))f.push(`Over the next few moves, the best line comes out ${gain} point${gain>1?"s":""} of material ahead.`);
   }
   if(rec.replyMoves.length&&rec.grade!=="Best"){
     const reply=rec.replyMoves[0];
     if(reply.san.includes("#"))f.push(`The move played allows checkmate: ${describe(reply).toLowerCase()}.`);
-    else if(reply.captured&&rec.grade!=="Excellent")f.push(`It leaves something loose: ${describe(reply).toLowerCase()}.`);
+    else if(reply.captured&&rec.grade!=="Excellent"){
+      const g=new Chess(rec.fenAfter),held=attackMap(g)[me][reply.to];
+      f.push(held?`The engine's answer is: ${describe(reply).toLowerCase()}.`:`It leaves something loose: ${describe(reply).toLowerCase()}.`);
+    }
     const loss=matAfter(rec.fenAfter,rec.replyMoves.map(x=>x.from+x.to+(x.promotion||"")),5,me)-base;
     if(loss<=-2&&rec.grade!=="Excellent"&&rec.grade!=="Good")f.push(`After the likely follow-up, that side is ${-loss} point${loss<-1?"s":""} of material down.`);
   }
@@ -401,13 +405,55 @@ function coachError(err){
   if(err&&err.code==="rate_limited")return "Too many requests right now. Try again in a minute.";
   return freeCoach()?"Couldn't reach the free coach for this one.":"Couldn't reach Claude for this one.";
 }
+const GROUND=`- Take every reason from the facts and lines below. If they don't say that a piece attacks, defends, blocks or can take something, don't say it.
+- Don't call a move forced unless the facts say it is the only legal move. Check whose piece it is before you name it.
+- If the moved piece is taken straight away, say so. If a move allows checkmate, say so first. If the played move is about as good as the best move, say that.
+- Don't give a reason why one side is better unless the facts give it. If the game ended in stalemate, say that the side to move has no legal move and isn't in check.`;
 const RULES=`Write for a beginner who cannot read chess notation.
 - 2 or 3 short sentences, under 60 words total, plain text, no markdown, no lists.
 - Never write algebraic notation like Nf5, gxh6 or O-O. Say "your knight to f5" or "their pawn on h6". Square names like f5 are fine.
 - No evaluation numbers.
 - Explain the idea in everyday words: what the move attacks, threatens, defends, opens up or sets up.
-- Use only what the engine data shows. Do not invent threats or tactics the lines don't show.
+- Use only what the engine data and facts show. Do not invent threats or tactics.
+${GROUND}
 - Finish with one short rule of thumb the player can reuse, starting with "Tip:".`;
+/* What a move does, worked out from the board, with every piece marked as "your"/"their" or "White's"/"Black's". */
+function whyFacts(fen,m,answer){
+  const g0=new Chess(fen),g=new Chess(fen);if(!g.move({from:m.from,to:m.to,promotion:m.promotion}))return "";
+  const A=attackMap(g),name=p=>`${poss(p.color)} ${NAME[p.type]} on ${p.sq}`;
+  // "Now defends the rook on a1" can be the work of another piece, so say which one does it
+  const facts=moveFacts(g0,m,g).flatMap(t=>!t.startsWith("Now defends")?[t]:[...t.matchAll(/ on ([a-h][1-8])/g)].map(x=>`${name(A[m.color][x[1]][0])} now defends ${name({...g.get(x[1]),sq:x[1]})}.`));
+  const owned=facts.map(t=>t.replace(/(?<!(?:your|their|white's|black's) )\b(?:the )?(pawn|knight|bishop|rook|queen|king) on ([a-h][1-8])/gi,(all,n,sq)=>{const p=g.get(sq);return p?`${poss(p.color)} ${NAME[p.type]} on ${sq}`:all;}));
+  const out=owned.map(cap),them=poss(g.turn()),reply=g.moves({verbose:true});
+  if(g.in_checkmate())out.push(`It is checkmate: ${them} king is attacked and has no way out.`);
+  else if(g.in_stalemate())out.push(`It is stalemate: ${them} king is not in check, but that side has no legal move, so the game is a draw. Nothing can be captured.`);
+  else if(g.in_check())out.push(`It gives check to ${them} king.`);
+  const pins=pinsIn(g).filter(p=>p.by.sq===m.to&&p.by.color===m.color);
+  if(pins.length)out.push(`It pins ${name(pins[0].pinned)} to ${poss(pins[0].to.color)} ${NAME[pins[0].to.type]}.`);
+  if(answer&&answer.to===m.to)out.push(`But the engine's reply is ${describe(answer).toLowerCase()}, so it is taken straight away.`);
+  if(reply.length===1)out.push(`The only legal reply is ${describe(reply[0]).toLowerCase()}.`);
+  return out.join(" ")||"A quiet move, nothing changes right away.";
+}
+/* The same in one or two sentences, for when the coach's own answer is dropped. */
+function whyShort(fen,m){
+  const all=whyFacts(fen,m).split(/(?<=\.) /),end=all.findIndex(t=>/^It is (checkmate|stalemate)/.test(t));
+  return (end>=0?all.slice(end):all.filter(t=>!t.startsWith("Leaves loose")).slice(0,2)).join(" ").replace(/ \(\d+ points?\)/g,"");
+}
+/* Says so when a move takes the threatened piece out of danger, so the coach doesn't warn about the old square. */
+const threatNote=(fen,m)=>coach.threat&&coach.fen===fen&&coach.threat.mv.captured&&m.from===coach.threat.mv.to?` It moves your ${NAME[m.piece]} away from ${m.from}, so the threat there is gone.`:"";
+const lineOf=(fen,moves)=>({fen,moves:moves||[]});
+const isMate=s=>!!s&&s.mate!==undefined;
+function moveContext(rec){
+  return CoachCheck.context({fen:rec.fenBefore,me:mode==="play"?playerColor:rec.color,mate:isMate(rec.bestScore)||isMate(rec.afterScore),
+    lines:[lineOf(rec.fenBefore,[rec.move,...rec.replyMoves]),lineOf(rec.fenBefore,rec.bestMoves),...rec.alt.map(l=>lineOf(rec.fenBefore,l.moves))]});
+}
+function nowContext(n){return CoachCheck.context({fen:n.fen,me:n.fen.split(" ")[1],mate:isMate(n.score),lines:[lineOf(n.fen,n.moves),...n.alt.map(l=>lineOf(n.fen,l.moves))],said:game.history({verbose:true}).slice(-1)});}
+/* The free coach's model is small, so nothing it writes is shown until it has been checked against the board.
+   If it gets it wrong twice, the visitor gets the plain engine facts instead. */
+async function sampleSafe(input,opts,ctx,plain){
+  if(!freeCoach())return sampleFn(input,opts);
+  return await CoachCheck.ask(sampleFn,input,opts,ctx)||{text:plain};
+}
 function wordsLine(moves){return moves.map((m,i)=>`${i+1}) ${describe(m)}`).join("; ");}
 function promptMove(rec){
   const who=mode==="play"?"the player":(rec.color==="w"?"White":"Black");
@@ -426,7 +472,12 @@ ${rec.alt.map((l,i)=>`Other good option ${i+1}: ${wordsLine(l.moves)}`).join("\n
 What happens after the move played: ${rec.replyMoves.length?wordsLine(rec.replyMoves):"(game over)"}
 Standing with the best move: ${evalWords(rec.bestScore,rec.color)}
 Standing after the move played: ${evalWords(rec.afterScore,rec.color)}
-Facts checked by code: ${rec.facts.join(" ")}`;
+Facts checked by code: ${rec.facts.join(" ")}
+What the move played does: ${whyFacts(rec.fenBefore,rec.move,rec.replyMoves[0])}${rec.best&&rec.best.san!==rec.san?`
+What the best move does: ${whyFacts(rec.fenBefore,rec.best,rec.bestMoves[1])}`:""}`;
+}
+function plainMove(rec){
+  return rec.best&&rec.best.san!==rec.san?`The engine prefers ${describe(rec.best).replace(/^\w/,c=>c.toLowerCase())}. ${whyShort(rec.fenBefore,rec.best)}`:whyShort(rec.fenBefore,rec.move);
 }
 function promptNow(n){
   const turn=n.fen.split(" ")[1];
@@ -442,15 +493,16 @@ ${pieceList(n.fen)}
 Best move: ${describe(n.moves[0])}
 Best line: ${wordsLine(n.moves.slice(0,5))}
 ${n.alt.map((l,i)=>`Other option ${i+1}: ${wordsLine(l.moves)} (${evalWords(l.score,turn)})`).join("\n")}
-Standing after the best move: ${evalWords(n.score,turn)}`;
+Standing after the best move: ${evalWords(n.score,turn)}
+What the best move does: ${whyFacts(n.fen,n.moves[0],n.moves[1])}`;
 }
-async function askClaude(obj,promptText,key,rerender,tier="quick"){
+async function askClaude(obj,promptText,key,rerender,ctx,plain,tier="quick"){
   if(!sampleFn||sampleOff){obj.claudeState="na";rerender();return;}
   if(aborts[key])aborts[key].abort();
   const ac=new AbortController();aborts[key]=ac;
   obj.claudeState="thinking";obj.claude="";rerender();
   try{
-    const res=await sampleFn(promptText,{modelTier:tier,signal:ac.signal,onText:({text})=>{obj.claude=text;obj.claudeState="streaming";const p=document.querySelector(`[data-coach="${key}"]`);if(p)p.textContent=text;}});
+    const res=await sampleSafe(promptText,{modelTier:tier,signal:ac.signal,onText:({text})=>{obj.claude=text;obj.claudeState="streaming";const p=document.querySelector(`[data-coach="${key}"]`);if(p)p.textContent=text;}},ctx,plain);
     obj.claude=res.text;obj.claudeState="done";
   }catch(err){
     if(err&&err.code==="not_granted"){coachOff();obj.claudeState="na";}
@@ -459,7 +511,7 @@ async function askClaude(obj,promptText,key,rerender,tier="quick"){
   }
   rerender();
 }
-function explainMove(rec){askClaude(rec,promptMove(rec),"move",()=>{if(current===rec)renderFeedback();});}
+function explainMove(rec){askClaude(rec,promptMove(rec),"move",()=>{if(current===rec)renderFeedback();},moveContext(rec),plainMove(rec));}
 function coachBlock(obj,key,btnLabel){
   if(!sampleFn||sampleOff)return "";
   if(["thinking","streaming","done"].includes(obj.claudeState))
@@ -708,7 +760,8 @@ const TALK_RULES=`- 2 to 4 short sentences, under 70 words, plain text, no markd
 - Never write algebraic notation like Nf5 or O-O. Say "your knight on f3" or "their bishop on b4". Square names are fine.
 - No evaluation numbers.
 - Do not reveal the best move and do not name which piece to move. Point the player at what to look at: threats, loose pieces, chances, plans.
-- Use only the facts below. Do not invent threats or tactics.`;
+- Use only the facts below. Do not invent threats or tactics.
+${GROUND}`;
 function promptTurn(){
   const a=coach.a,me=playerColor,r=current&&current.san?current:null,b=coach.botRec;
   const sname=me==="w"?"White":"Black";
@@ -724,7 +777,10 @@ Engine's view, for you only (do not reveal the move): best is ${describe(pvMoves
 }
 function coachSpeak(){
   if(!coach.fen||coach.fen!==game.fen())return;
-  askClaude(coach,promptTurn(),"turn",()=>{renderCoach();});
+  const lines=coach.a.lines.map(l=>lineOf(coach.fen,pvMoves(coach.fen,l.pv,1)));
+  askClaude(coach,promptTurn(),"turn",()=>{renderCoach();},
+    CoachCheck.context({fen:coach.fen,me:playerColor,lines,said:game.history({verbose:true}),mate:coach.a.lines.some(l=>isMate(l.score))||/checkmate/.test(coach.notes.map(n=>n.t).join(" "))}),
+    coach.notes.map(n=>n.t).join(" ")||"Nothing is under attack. Look for a move that improves your worst placed piece.");
 }
 
 /* Ask box. The prompt carries the position and engine lines; check_move lets the model run Stockfish on any move it brings up. */
@@ -733,7 +789,8 @@ const ASK_RULES=`You are a strong, friendly chess coach helping a beginner who l
 - Prefer words over notation. If you name a move, say it in words first, e.g. "knight to f3 (Nf3)".
 - For any concrete claim about tactics or which move is better, rely on the engine data below or the check_move tool. If they don't cover it, say what you would look for instead of inventing lines.
 - If they ask for the best move, give it and say why.
-- Refer to the player's pieces as "your" and the bot's as "their".`;
+- Refer to the player's pieces as "your" and the bot's as "their".
+${GROUND}`;
 async function positionContext(fen,a){
   const turn=fen.split(" ")[1];const me=playerColor;
   if(!a||a.fen!==fen){try{const r=await Engine.search(fen,{multipv:3});a={fen,...r};}catch(e){a=null;}}
@@ -745,9 +802,12 @@ Moves so far: ${game.history().length?numbered(startFen,game.history()):"none"}`
   const o=openingInfo();if(o)s+=`\nOpening: closest lesson line is "${o.b.l.title}" (followed for ${o.m} of ${o.hist.length} moves).`;
   if(a){
     s+=`\nEngine top moves for ${turn===me?"the player":"the bot"}:`;
-    a.lines.forEach((l,i)=>{const mv=pvMoves(fen,l.pv,5);if(mv.length)s+=`\n${i+1}) ${describe(mv[0])} (${mv[0].san}). Line: ${wordsLine(mv)}. Then: ${evalWords(l.score,turn)}.`;});
+    a.lines.forEach((l,i)=>{const mv=pvMoves(fen,l.pv,5);if(mv.length)s+=`\n${i+1}) ${describe(mv[0])} (${mv[0].san}). Line: ${wordsLine(mv)}. Standing with this move: ${evalWords(l.score,turn)}. What it does: ${whyFacts(fen,mv[0],mv[1])}${threatNote(fen,mv[0])}`;});
   }
-  if(coach.threat&&coach.fen===fen)s+=`\nThreat check (if the bot could move again): ${coach.threat.text}`;
+  const P=positionFacts(new Chess(fen)),own=p=>`${poss(p.color)} ${NAME[p.type]} on ${p.sq}`;
+  if(P.pins.length)s+=`\nPins right now: ${P.pins.map(x=>`${own(x.by)} pins ${own(x.pinned)} to ${poss(x.to.color)} ${NAME[x.to.type]}`).join("; ")}.`;
+  if(P.loose.length)s+=`\nLoose right now: ${P.loose.map(x=>`${own(x.p)} (${x.why})`).join("; ")}.`;
+  if(coach.threat&&coach.fen===fen)s+=`\nThreat right now, before the player moves: ${coach.threat.text}`;
   const r=current&&current.san?current:null;
   if(r)s+=`\nPlayer's last graded move: ${describe(r.move)} (${r.san}), graded ${r.grade}${r.best&&r.grade!=="Best"?`; best was ${describe(r.best)} (${r.best.san})`:""}.`;
   return s;
@@ -764,24 +824,42 @@ function checkMoveTool(fen,a){
       if(g.in_checkmate())return {move:describe(m),result:"checkmate"};
       if(g.game_over())return {move:describe(m),result:"the game ends in a draw"};
       const r=await Engine.search(g.fen(),{multipv:1,depth:15,mt:900});
-      const after=flip(r.lines[0].score);
+      const after=flip(r.lines[0].score),reply=pvMoves(g.fen(),r.lines[0].pv,5);
       const bestLine=a&&a.fen===fen?a.lines[0]:null;
       const bm=bestLine?pvMoves(fen,bestLine.pv,1)[0]:null;
       const drop=bestLine?Math.max(0,winPct(toCp(bestLine.score))-winPct(toCp(after))):null;
       const verdict=drop===null?"unknown":drop<2?"as good as the best move":drop<5?"good":drop<10?"an inaccuracy":drop<20?"a mistake":"a blunder";
-      return {move:`${describe(m)} (${m.san})`,standing_after:evalWords(after,m.color),likely_continuation:wordsLine(pvMoves(g.fen(),r.lines[0].pv,5)),
-        engine_best:bm?`${describe(bm)} (${bm.san})`:"unknown",standing_after_best:bestLine?evalWords(bestLine.score,fen.split(" ")[1]):"unknown",verdict};
+      return {move:`${describe(m)} (${m.san})`,standing_after:evalWords(after,m.color),likely_continuation:wordsLine(reply),
+        engine_best:bm?`${describe(bm)} (${bm.san})`:"unknown",standing_after_best:bestLine?evalWords(bestLine.score,fen.split(" ")[1]):"unknown",verdict,...(freeCoach()?{reply}:{})};
     }};
+}
+/* Moves a question is about: "Nxc7", but also "can I take on c7 with my knight?" and "should I castle?" */
+function movesAsked(q,fen){
+  const g=new Chess(fen),legal=g.moves({verbose:true}),out=[];
+  const found=q.match(/\bO-O(?:-O)?\b|\b[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?/g)||[];
+  for(const s of found){const m=new Chess(fen).move(s,{sloppy:true});if(m)out.push(m.san);}
+  const t=q.toLowerCase(),kinds=Object.keys(NAME).filter(k=>new RegExp(`\\b${NAME[k]}\\b`).test(t));
+  for(const sq of t.match(/\b[a-h][1-8]\b/g)||[]){
+    const to=legal.filter(m=>m.to===sq&&(!kinds.length||kinds.includes(m.piece)||kinds.includes(m.captured)));
+    if(kinds.length||to.length===1)out.push(...to.map(m=>m.san));
+  }
+  if(/\bcastl/.test(t))out.push(...legal.filter(m=>/[kq]/.test(m.flags)).map(m=>m.san));
+  if(/\bpin/.test(t))for(const m of legal){const x=new Chess(fen);x.move(m.san);if(pinsIn(x).some(p=>p.by.sq===m.to&&p.by.color===m.color))out.push(m.san);}
+  return [...new Set(out)].slice(0,2);
 }
 /* The free coach has no tools, so I run the engine on moves named in the question and send the results along. */
 async function checkNamedMoves(q,fen,a){
-  const found=q.match(/\bO-O(?:-O)?\b|\b[KQRBN]?[a-h]?[1-8]?x?[a-h][1-8](?:=[QRBN])?/g)||[];
-  const tool=checkMoveTool(fen,a);let out="";
-  for(const s of [...new Set(found)].filter(s=>new Chess(fen).move(s,{sloppy:true})).slice(0,2))
-    try{out+=`\nEngine check of ${s}: ${JSON.stringify(await tool.execute({move:s}))}`;}catch(e){}
-  return out;
+  const tool=checkMoveTool(fen,a),lines=[];let text="",plain="",mate=false;
+  for(const s of movesAsked(q,fen))
+    try{
+      const g=new Chess(fen),m=g.move(s,{sloppy:true}),r=await tool.execute({move:s}),reply=r.reply||[];delete r.reply;
+      text+=`\nEngine check of ${s}: ${JSON.stringify(r)} What it does: ${whyFacts(fen,m,reply[0])}${threatNote(fen,m)}`;
+      plain+=` ${describe(m)} (${m.san}): ${r.result?r.result:`${r.verdict}. ${r.standing_after}. Likely next: ${describe(reply[0]).replace(/^\w/,c=>c.toLowerCase())}`}.`;
+      lines.push(lineOf(fen,[m,...reply]));mate=mate||/checkmate/.test(JSON.stringify(r));
+    }catch(e){}
+  return {text,plain,lines,mate};
 }
-const noTool=s=>s.replace(" or the check_move tool","").replace("; use check_move for any concrete move you discuss","");
+const noTool=s=>s.replace(" or the check_move tool","");
 let askSeq=0;
 async function askCoach(q){
   if(!sampleFn||sampleOff)return;
@@ -794,12 +872,16 @@ async function askCoach(q){
   if(a&&a.fen!==fen)a=null;
   const prior=coach.chat.slice(0,-1).filter(c=>c.state==="done").slice(-3);
   const msgs=[];prior.forEach(c=>{msgs.push({role:"user",content:c.q});msgs.push({role:"assistant",content:c.a});});
-  const free=freeCoach();
-  msgs.push({role:"user",content:`${free?noTool(ASK_RULES):ASK_RULES}\n\n${ctx}${free?await checkNamedMoves(q,fen,a):""}\n\nQuestion: ${q}`});
+  const free=freeCoach(),named=free?await checkNamedMoves(q,fen,a):{text:"",plain:"",lines:[]};
+  msgs.push({role:"user",content:`${free?noTool(ASK_RULES):ASK_RULES}\n\n${ctx}${named.text}\n\nQuestion: ${q}`});
+  const top=a?a.lines:[],bm=top.length?pvMoves(fen,top[0].pv,1)[0]:null;
+  const board=free?CoachCheck.context({fen,me:playerColor,lines:[...top.map(l=>lineOf(fen,pvMoves(fen,l.pv,5))),...named.lines],said:[...game.history({verbose:true}),...(coach.threat&&coach.fen===fen?[coach.threat.mv]:[])],
+    mate:!!named.mate||top.some(l=>isMate(l.score))||!!(coach.threat&&/checkmate/.test(coach.threat.text))}):null;
+  const plain=bm?`I couldn't check my answer to that one, so here is what the engine says.${named.plain} The best move is ${describe(bm).replace(/^\w/,c=>c.toLowerCase())} (${bm.san}). ${whyShort(fen,bm)}`:"I couldn't check my answer to that one. Try asking about a specific move.";
   const ac=new AbortController();aborts[item.id]=ac;
   const onText=({text})=>{item.a=text;item.state="streaming";const p=document.querySelector(`[data-chat="${item.id}"]`);if(p)p.textContent=text;};
   let tools=null;try{const L=await sampleFn.limits();if(L&&L.tools)tools=[checkMoveTool(fen,a)];}catch(e){}
-  const run=t=>sampleFn(msgs,Object.assign({modelTier:"default",cache:false,signal:ac.signal,onText},t?{tools:t}:{}));
+  const run=t=>sampleSafe(msgs,Object.assign({modelTier:"default",cache:false,signal:ac.signal,onText},t?{tools:t}:{}),board,plain);
   try{
     let res;
     try{res=await run(tools);}catch(err){if(err&&err.code==="tools_unavailable"&&tools)res=await run(null);else throw err;}
@@ -868,13 +950,18 @@ function finishReview(msg,loser){
   if(mine.length>=3){patterns.games++;for(const t in tags)patterns.tags[t]=(patterns.tags[t]||0)+tags[t];savePatterns();}
   coach.review={msg,s,change,tags,acc,claude:null,claudeState:"idle"};
   renderReview();renderCoach();
-  if(talkMode()!=="ask"&&mine.length>=3)askClaude(coach.review,promptSummary(),"sum",renderReview,"default");
+  if(talkMode()!=="ask"&&mine.length>=3)askClaude(coach.review,promptSummary(),"sum",renderReview,summaryContext(),plainSummary(),"default");
   $("reviewCard").scrollIntoView({block:"nearest",behavior:"smooth"});
 }
 function keyMoments(){
   return records.filter(r=>r.grade&&r.drop>=10).sort((a,b)=>b.drop-a.drop).slice(0,3).sort((a,b)=>records.indexOf(a)-records.indexOf(b));
 }
 function moveNo(r){return +r.fenBefore.split(" ")[5];}
+function summaryContext(){
+  return CoachCheck.context({fen:startFen,me:playerColor,whole:true,mate:records.some(r=>isMate(r.bestScore)||isMate(r.afterScore)),
+    lines:[lineOf(startFen,records.map(r=>r.move)),...keyMoments().map(r=>lineOf(r.fenBefore,r.bestMoves)),...keyMoments().map(r=>lineOf(r.fenAfter,r.replyMoves))]});
+}
+function plainSummary(){return keyMoments().map(r=>`Move ${moveNo(r)}: ${describe(r.move)}. ${r.facts.join(" ")}`).join(" ")||"No big mistakes this game.";}
 function promptSummary(){
   const mine=records.filter(r=>r.grade);const o=openingInfo();
   const count=g=>mine.filter(r=>r.grade===g).length;
@@ -951,8 +1038,8 @@ function renderReview(){
   body.querySelectorAll("rect[data-ply]").forEach(el=>el.addEventListener("click",()=>replayAt(+el.dataset.ply)));
   body.querySelectorAll("[data-show]").forEach(b=>b.onclick=()=>{const r=records[+b.dataset.show];startPreview(r.fenBefore,[r.move,...r.replyMoves],`What happened after ${r.san}`);});
   body.querySelectorAll("[data-best]").forEach(b=>b.onclick=()=>{const r=records[+b.dataset.best];startPreview(r.fenBefore,r.bestMoves,`Better line instead of ${r.san}`);});
-  body.querySelectorAll("[data-ask]").forEach(b=>{const k=b.dataset.ask;if(k.startsWith("km")){const r=records[+k.slice(2)];b.onclick=()=>askClaude(r,promptMove(r),k,renderReview);}});
-  const sb=$("sumBtn");if(sb)sb.onclick=()=>askClaude(R,promptSummary(),"sum",renderReview,"default");
+  body.querySelectorAll("[data-ask]").forEach(b=>{const k=b.dataset.ask;if(k.startsWith("km")){const r=records[+k.slice(2)];b.onclick=()=>askClaude(r,promptMove(r),k,renderReview,moveContext(r),plainMove(r));}});
+  const sb=$("sumBtn");if(sb)sb.onclick=()=>askClaude(R,promptSummary(),"sum",renderReview,summaryContext(),plainSummary(),"default");
   $("revNew").onclick=newGame;
 }
 
@@ -1013,7 +1100,7 @@ function renderNow(){
   const w=$("nowWatch");if(w)w.onclick=()=>startPreview(now.fen,now.moves,`Best line for ${sname}`);
   const b=$("nowBot");if(b)b.onclick=()=>{if(busy)return;now=null;renderNow();botMove();};
   const p=$("nowPlay");if(p)p.onclick=()=>playFromHere();
-  el.querySelectorAll("[data-ask]").forEach(x=>x.onclick=()=>{const n=now;askClaude(n,promptNow(n),"now",()=>{if(now===n)renderNow();});});
+  el.querySelectorAll("[data-ask]").forEach(x=>x.onclick=()=>{const n=now;askClaude(n,promptNow(n),"now",()=>{if(now===n)renderNow();},nowContext(n),whyShort(n.fen,n.moves[0]));});
 }
 async function revealNow(){
   const n=now;n.state="loading";renderNow();
@@ -1022,7 +1109,7 @@ async function revealNow(){
   n.alt=a.lines.slice(1).map(l=>({moves:pvMoves(a.fen,l.pv,4),score:l.score}));
   n.state="shown";n.claudeState="idle";
   arrows=[{from:n.moves[0].from,to:n.moves[0].to,color:"--accent"}];renderBoard();renderNow();
-  if(talkMode()!=="ask")askClaude(n,promptNow(n),"now",()=>{if(now===n)renderNow();});
+  if(talkMode()!=="ask")askClaude(n,promptNow(n),"now",()=>{if(now===n)renderNow();},nowContext(n),whyShort(n.fen,n.moves[0]));
 }
 function renderMoves(){
   const el=$("moves");let h="";
@@ -1694,7 +1781,7 @@ async function exMaybeExplain(){
     if(t){o={text:t,state:"done",cached:true};ex.exp.set(k,o);exLocalSet(k,t);renderExDeep();return;}
   }
   if(o)return;
-  if(exAutoOn()&&sampleFn&&!sampleOff)exExplain();
+  if(exAutoOn()&&sampleFn&&!sampleOff&&!freeCoach())exExplain();
 }
 function linesText(a,fen,n){
   const turn=fen.split(" ")[1];
@@ -1770,7 +1857,7 @@ function deepBodyHTML(b){
 }
 function renderExDeep(streaming){
   const el=$("exDeep");if(!el)return;
-  if(!sampleFn||sampleOff){el.innerHTML="";return;}
+  if(!sampleFn||sampleOff||freeCoach()){el.innerHTML="";return;}   // too long and too general to check, so not for the free coach
   const k=exKey();const o=ex.exp.get(k);let h=`<div class="exsec-h"><span class="lbl">Deep dive</span>`;
   if(o&&o.state==="done")h+=`<button class="linkbtn" id="exRegen">${o.cached?"Saved · regenerate":"Regenerate"}</button>`;
   h+=`</div>`;
@@ -1803,7 +1890,7 @@ async function exAsk(q){
   const msgs=[{role:"user",content:exPrompt()},{role:"assistant",content:(o&&o.text)||"(no breakdown yet)"}];
   prior.forEach(c=>{msgs.push({role:"user",content:c.q});msgs.push({role:"assistant",content:c.a});});
   const ask=`Follow-up question about the same position (answer in under 150 words, plain text, moves in words with SAN in brackets; use check_move for any concrete move you discuss): ${q}`;
-  msgs.push({role:"user",content:freeCoach()?noTool(ask)+await checkNamedMoves(q,fen,ex.cur):ask});
+  msgs.push({role:"user",content:ask});
   let tools=null;try{const L=await sampleFn.limits();if(L&&L.tools)tools=[checkMoveTool(fen,ex.cur)];}catch(e){}
   const ac=new AbortController();aborts[item.id]=ac;
   const onText=({text})=>{item.a=text;item.state="streaming";const p=document.querySelector(`[data-exchat="${item.id}"]`);if(p)p.textContent=text;};

@@ -39,7 +39,7 @@ It's a static site with no build step. The only server part is a small optional 
 - **Maia-3** runs through ONNX Runtime Web. The board gets encoded as 64 squares × 12 piece types (flipped when Black is to move), the model returns scores for 4,352 possible moves, and illegal ones are masked out before the softmax. The bot samples from that distribution at its current rating, which is why its mistakes look like the ones real players make. The model is 45 MB, so it's split into four files and joined in the worker, and only downloaded once you need it.
 - **Threat detection** works by passing the turn: the engine searches the position as if the opponent could move twice, and if that wins material or mates, the coach warns you.
 - **Claude** (optional) is called directly from the browser with your own Anthropic API key. The prompts include the engine lines and the board facts the app calculated, and the model has a `check_move` tool that runs Stockfish on any move it wants to talk about. That keeps the explanations tied to what the engine actually sees. Write-ups are cached per position.
-- **The free coach** (optional) is for people without an API key. The page sends the same prompts to a Cloudflare Worker (`worker/`), which asks an open model on Workers AI and streams the answer back. This model doesn't get the `check_move` tool. Instead the page runs Stockfish on any move you name in a question and sends the result along. It's a smaller model than Claude, so expect simpler answers.
+- **The free coach** (optional) is for people without an API key. The page sends the same prompts to a Cloudflare Worker (`worker/`), which asks an open model on Workers AI and streams the answer back. This model doesn't get the `check_move` tool. It's also small and sometimes gets the board wrong, so nothing it writes is shown until `js/coachcheck.js` has compared it with the position and the engine's lines: whose piece is where, which moves and captures are possible, what attacks what, whether there really is a mate. A wrong answer is asked for once more, and after that you get the engine's facts instead. General advice isn't checked. The long breakdowns in the explorer are too general to check this way, so those need your own key. Instead the page runs Stockfish on any move you name in a question and sends the result along. It's a smaller model than Claude, so expect simpler answers.
 - **Opening names** come from a lookup table keyed by position (piece placement, side to move, castling, en passant), built from the Lichess dataset by `scripts/build-openings.js`.
 
 ```
@@ -50,6 +50,7 @@ js/notation.js          typed-move parser
 js/position.js          position keys and set-up board FENs
 js/claude-runtime.js    AI client: Anthropic with your key, or the free coach
 js/config.js            address of the free coach
+js/coachcheck.js        checks the free coach's answers against the board
 worker/                 the free coach (Cloudflare Worker)
 data/                   lessons and opening names
 maia/                   Maia model, worker and ONNX Runtime
