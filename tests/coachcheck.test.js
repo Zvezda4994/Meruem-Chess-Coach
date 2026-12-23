@@ -76,4 +76,7 @@ test("a wrong answer is asked for again, and dropped if it is still wrong",async
   assert.equal(r.res.text,"Your bishop to c5 is good.");assert.match(r.sent[1][2].content,/queen on h5/);
   r=await run("Your queen on h5 is strong.","Your queen on h4 is strong.");assert.equal(r.res,null);assert.equal(r.sent.length,2);
   r=await run("Your bishop to c5 is good.");assert.equal(r.sent.length,1);
+  let n=0;const limited=async()=>{if(n++)throw {code:"rate_limited"};return {text:"Your queen on h5 is strong."};};
+  assert.equal(await ask(limited,"prompt",{},italian),null);
+  await assert.rejects(ask(async()=>{throw {code:"rate_limited"};},"prompt",{},italian));
 });

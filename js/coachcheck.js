@@ -121,11 +121,14 @@ function check(text,ctx){
   }
   return bad;
 }
-/* Ask, check, and ask once more with the mistakes listed. Returns null if the second answer is wrong too. */
+/* Ask, check, and ask once more with the mistakes listed. Returns null if the second answer is wrong too,
+   or if there isn't one because a limit was reached. */
 async function ask(sample,messages,opts,ctx){
   const msgs=typeof messages==="string"?[{role:"user",content:messages}]:messages.slice();
   for(let i=0;i<2;i++){
-    const res=await sample(msgs,{...opts,onText:null});
+    let res;
+    try{res=await sample(msgs,{...opts,onText:null});}
+    catch(e){if(!i||opts.signal&&opts.signal.aborted)throw e;return null;}
     const bad=check(res.text,ctx);if(!bad.length)return res;
     msgs.push({role:"assistant",content:res.text},{role:"user",content:`Some of that is wrong:\n${bad.map(b=>`- "${b.what}": ${b.why}.`).join("\n")}\nWrite the answer again without those claims. Follow the same rules and don't mention the correction.`});
   }
